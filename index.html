@@ -287,9 +287,10 @@
 <script>
   /* ================= CONFIG ================= */
   // Apps Script web app URL (Deploy → Manage deployments → Web app URL, ends with /exec)
-  const API_URL = 'https://script.google.com/macros/s/AKfycbyyk_GoG7Qn-ci3TdJx2UKMOVEwdLVL-h8N0oK6_JmZ6FA4Xh6ajbXu5IiqKefZFwjafA/exec';
-  const MAX_DIM = 2400;           // longest side after resize (px)
-  const QUALITY = 0.85;           // JPEG quality
+  const API_URL = 'PASTE_APPS_SCRIPT_EXEC_URL_HERE';
+  const MAX_DIM = 1920;           // longest side after resize (px) – plenty for packaging records
+  const QUALITY = 0.8;            // JPEG quality
+  const PARALLEL = 4;             // photos uploaded at the same time
   const TIMEOUT_MS = 90000;       // per request
   const SESSION_STORE = 'amc_packaging_session';
   /* ========================================== */
@@ -628,11 +629,14 @@
       return;
     }
 
-    let finished = 0, failed = 0;
-    for (const p of queue) {
+    let finished = 0, failed = 0, next = 0, signInErr = null;
+    const total = queue.length;
+    const status = () => barMsg('Saving photos… ' + finished + ' of ' + total + ' done');
+    status();
+
+    async function uploadOne(p) {
       p.status = 'uploading';
       render();
-      barMsg('Saving photo ' + (finished + 1) + ' of ' + queue.length + '…');
       try {
         const blob = await compress(p.file);
         const b64 = await toBase64(blob);
@@ -654,11 +658,7 @@
       } catch (err) {
         if (err instanceof SignInError) {
           p.status = 'pending';
-          state.uploading = false;
-          $('progress').hidden = true;
-          barMsg('');
-          handleSignIn(err);
-          render();
+          signInErr = err;
           return;
         }
         p.status = 'failed';
@@ -666,8 +666,27 @@
         failed++;
       }
       finished++;
-      setProgress(finished / queue.length);
+      setProgress(finished / total);
+      status();
       render();
+    }
+
+    // Worker pool: PARALLEL uploads running at once
+    async function worker() {
+      while (!signInErr && next < queue.length) {
+        await uploadOne(queue[next++]);
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(PARALLEL, queue.length) }, worker));
+
+    if (signInErr) {
+      queue.forEach(p => { if (p.status === 'uploading') p.status = 'pending'; });
+      state.uploading = false;
+      $('progress').hidden = true;
+      barMsg('');
+      handleSignIn(signInErr);
+      render();
+      return;
     }
 
     state.uploading = false;
